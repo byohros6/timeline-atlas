@@ -318,114 +318,172 @@ function parseRawTimelineJson(raw, sourceName = "Timeline.json") {
   };
 }
 
-// Synthetic 2026 demo dataset (zero personal data) for GitHub Pages visitors
+// Clean, realistic corridor-based demo dataset (2025 & 2026) — zero random spaghetti!
 function generateDemoTimeline() {
-  let seed = 4219;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
+  const flatten = (pts) => {
+    const out = [];
+    for (const [lat, lng] of pts) out.push(lat, lng);
+    return out;
   };
-  const cities = {
-    chicago: { lat: 41.8781, lng: -87.6298, name: "Chicago, IL" },
-    denver:  { lat: 39.7392, lng: -104.9903, name: "Denver, CO" },
-    seattle: { lat: 47.6062, lng: -122.3321, name: "Seattle, WA" },
-    sf:      { lat: 37.7749, lng: -122.4194, name: "San Francisco, CA" },
-    austin:  { lat: 30.2672, lng: -97.7431, name: "Austin, TX" },
-  };
-  const cityKeys = ["chicago", "chicago", "chicago", "denver", "seattle", "sf", "austin"];
+  const rev = (pts) => [...pts].reverse();
 
-  const makeCurve = (lat1, lng1, lat2, lng2, steps = 6, wobble = 0.012) => {
-    const flat = [];
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const env = Math.sin(t * Math.PI);
-      flat.push(
-        Number((lat1 + (lat2 - lat1) * t + (rand() - 0.5) * wobble * env).toFixed(5)),
-        Number((lng1 + (lng2 - lng1) * t + (rand() - 0.5) * wobble * env).toFixed(5))
-      );
-    }
-    return flat;
+  // Real-world recognizable corridors
+  const CORRIDORS = {
+    chicagoLoopToOhare: [
+      [41.8827, -87.6233], [41.8910, -87.6480], [41.9150, -87.6850], [41.9410, -87.7280],
+      [41.9640, -87.7820], [41.9760, -87.8450], [41.9786, -87.9048],
+    ],
+    chicagoLakeShoreDrive: [
+      [41.8827, -87.6233], [41.8970, -87.6180], [41.9180, -87.6260], [41.9400, -87.6380],
+      [41.9660, -87.6490], [41.9910, -87.6560], [42.0200, -87.6730],
+    ],
+    chicagoToMilwaukee: [
+      [41.8827, -87.6233], [41.9820, -87.7400], [42.1420, -87.8190], [42.3450, -87.9150],
+      [42.5830, -87.9340], [42.7850, -87.9260], [43.0389, -87.9065],
+    ],
+    chicagoToIndianaDunes: [
+      [41.8827, -87.6233], [41.7850, -87.6150], [41.6820, -87.5750], [41.6150, -87.4450],
+      [41.5920, -87.2700], [41.6533, -87.0524],
+    ],
+    chicago606Trail: [
+      [41.9136, -87.6768], [41.9136, -87.6900], [41.9137, -87.7050], [41.9136, -87.7215],
+    ],
+    chicagoLakefrontBike: [
+      [41.8827, -87.6180], [41.8920, -87.6060], [41.9100, -87.6220], [41.9280, -87.6300],
+      [41.9480, -87.6360],
+    ],
+    denverToRedRocks: [
+      [39.7392, -104.9903], [39.7260, -105.0550], [39.7080, -105.1250], [39.6800, -105.1780],
+      [39.6654, -105.2057],
+    ],
+    denverToBoulder: [
+      [39.7392, -104.9903], [39.8100, -105.0250], [39.8780, -105.0850], [39.9350, -105.1650],
+      [40.0150, -105.2705],
+    ],
+    sfGoldenGateSausalito: [
+      [37.7749, -122.4194], [37.7950, -122.4480], [37.8080, -122.4750], [37.8324, -122.4795],
+      [37.8591, -122.4853],
+    ],
+    sfToHalfMoonBay: [
+      [37.7749, -122.4194], [37.7100, -122.4750], [37.6200, -122.4950], [37.5420, -122.5020],
+      [37.4636, -122.4286],
+    ],
+    seattleBainbridgeFerry: [
+      [47.6025, -122.3385], [47.6080, -122.3950], [47.6180, -122.4550], [47.6224, -122.5105],
+    ],
+    seattleToBellevue: [
+      [47.6062, -122.3321], [47.6240, -122.2950], [47.6380, -122.2480], [47.6101, -122.2015],
+    ],
+    austinToHillCountry: [
+      [30.2672, -97.7431], [30.2450, -97.8100], [30.2050, -97.9200], [30.1650, -98.0600],
+      [30.1550, -98.1800],
+    ],
+  };
+
+  const HUBS = {
+    chicago: [41.8827, -87.6233],
+    milwaukee: [43.0389, -87.9065],
+    denver: [39.7392, -104.9903],
+    sf: [37.7749, -122.4194],
+    seattle: [47.6062, -122.3321],
+    austin: [30.2672, -97.7431],
   };
 
   const activities = [];
   const visits = [];
-  const places = Object.values(cities).map((c) => ({
-    lat: c.lat, lng: c.lng, sem: "UNKNOWN", c: 12, hrs: 40, first: "2026-01-01", last: "2026-12-20", years: [2026],
-  }));
 
-  const pushAct = (dateStr, hour, mode, rawMode, lat1, lng1, lat2, lng2, distKm, durMin) => {
-    const min = Math.floor(rand() * 59);
+  const add = (dateStr, hour, min, mode, rawMode, pts, distKm, durMin) => {
     const timeStr = `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
     const stTs = Math.floor(Date.parse(`${dateStr}T${timeStr}:00Z`) / 1000);
     const etTs = stTs + Math.round(durMin * 60);
     const dObj = new Date(stTs * 1000);
-    const flat = mode === "flight"
-      ? [lat1, lng1, lat2, lng2]
-      : makeCurve(lat1, lng1, lat2, lng2, 6, Math.min(0.08, distKm * 0.002));
     activities.push([
       activities.length, stTs, etTs, dateStr, timeStr, hour, (dObj.getUTCDay() + 6) % 7,
-      mode, rawMode, Number(distKm.toFixed(2)), Number(durMin.toFixed(1)), flat,
+      mode, rawMode, Number(distKm.toFixed(1)), Math.round(durMin), flatten(pts),
     ]);
+    const end = pts[pts.length - 1];
+    visits.push([etTs, dateStr, Number(end[0].toFixed(4)), Number(end[1].toFixed(4)), "U", 60, 0]);
   };
 
-  // Monthly local trips around demo hubs
-  const dayCursor = new Date("2026-01-01T00:00:00Z");
-  let activeCity = cities.chicago;
-  for (let d = 0; d < 355; d++) {
-    const dt = new Date(dayCursor.getTime() + d * 86400000);
-    const dateStr = dt.toISOString().slice(0, 10);
+  const addYear = (yr) => {
+    const is2026 = yr === 2026;
+    const months = ["01","02","03","04","05","06","07","08","09","10","11","12"];
 
-    // Occasional flights between demo cities
-    if (d === 42 || d === 112 || d === 190 || d === 260 || d === 315) {
-      const nextCity = cities[cityKeys[(Math.floor(d / 40) + 1) % cityKeys.length]];
-      if (nextCity !== activeCity) {
-        const km = haversineKm(activeCity.lat, activeCity.lng, nextCity.lat, nextCity.lng);
-        pushAct(dateStr, 9, "flight", "FLYING", activeCity.lat, activeCity.lng, nextCity.lat, nextCity.lng, km, km / 13);
-        pushAct(dateStr, 17, "flight", "FLYING", nextCity.lat, nextCity.lng, cities.chicago.lat, cities.chicago.lng, km, km / 13);
-        activeCity = cities.chicago;
-        continue;
+    // Clean recurring Chicago routines
+    months.forEach((m, idx) => {
+      add(`${yr}-${m}-03`, 8, 15, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoLakeShoreDrive, 16.4, 24);
+      add(`${yr}-${m}-03`, 17, 45, "drive", "IN_PASSENGER_VEHICLE", rev(CORRIDORS.chicagoLakeShoreDrive), 16.4, 29);
+      add(`${yr}-${m}-08`, 10, 0, "cycling", "CYCLING", CORRIDORS.chicagoLakefrontBike, 8.8, 34);
+      add(`${yr}-${m}-12`, 18, 20, "walking", "WALKING", CORRIDORS.chicago606Trail, 4.3, 48);
+      if (idx % 2 === 0 || is2026) {
+        add(`${yr}-${m}-19`, 11, 10, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoToIndianaDunes, 62.5, 58);
+        add(`${yr}-${m}-19`, 16, 40, "drive", "IN_PASSENGER_VEHICLE", rev(CORRIDORS.chicagoToIndianaDunes), 62.5, 62);
       }
+      if (idx >= 3 && idx <= 9) {
+        add(`${yr}-${m}-24`, 9, 30, "motorcycle", "MOTORCYCLING", CORRIDORS.chicagoLakeShoreDrive, 16.4, 22);
+      }
+    });
+
+    // Weekend road trip to Milwaukee
+    add(`${yr}-04-11`, 9, 0, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoToMilwaukee, 148.2, 105);
+    add(`${yr}-04-13`, 16, 15, "drive", "IN_PASSENGER_VEHICLE", rev(CORRIDORS.chicagoToMilwaukee), 148.2, 112);
+    if (is2026) {
+      add(`${yr}-09-05`, 8, 45, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoToMilwaukee, 148.2, 102);
+      add(`${yr}-09-07`, 15, 30, "drive", "IN_PASSENGER_VEHICLE", rev(CORRIDORS.chicagoToMilwaukee), 148.2, 118);
     }
 
-    if (rand() < 0.22) continue;
-    const tripsToday = 1 + Math.floor(rand() * 3);
-    for (let t = 0; t < tripsToday; t++) {
-      const r = rand();
-      const spread = r < 0.58 ? 0.14 : r < 0.8 ? 0.04 : 0.025;
-      const lat1 = activeCity.lat + (rand() - 0.5) * spread;
-      const lng1 = activeCity.lng + (rand() - 0.5) * spread;
-      const lat2 = activeCity.lat + (rand() - 0.5) * spread * 1.4;
-      const lng2 = activeCity.lng + (rand() - 0.5) * spread * 1.4;
-      const km = Math.max(0.8, haversineKm(lat1, lng1, lat2, lng2) * 1.28);
-      const hour = 7 + Math.floor(rand() * 14);
-      if (r < 0.58) {
-        pushAct(dateStr, hour, "drive", "IN_PASSENGER_VEHICLE", lat1, lng1, lat2, lng2, km * (rand() < 0.12 ? 3.2 : 1), Math.max(8, km * 1.3));
-      } else if (r < 0.78) {
-        pushAct(dateStr, hour, "cycling", "CYCLING", lat1, lng1, lat2, lng2, km, km * 3.8);
-      } else if (r < 0.92) {
-        pushAct(dateStr, hour, "walking", "WALKING", lat1, lng1, lat2, lng2, Math.min(km, 5.5), Math.min(km, 5.5) * 12);
-      } else {
-        pushAct(dateStr, hour, "motorcycle", "MOTORCYCLING", lat1, lng1, lat2, lng2, km * 1.8, Math.max(10, km * 1.5));
-      }
-      visits.push([Math.floor(Date.parse(`${dateStr}T12:00:00Z`) / 1000), dateStr, Number(lat2.toFixed(4)), Number(lng2.toFixed(4)), "U", 45, 0]);
+    // Trip 1: Denver
+    add(`${yr}-02-14`, 6, 40, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoLoopToOhare, 28.1, 32);
+    add(`${yr}-02-14`, 9, 15, "flight", "FLYING", [HUBS.chicago, HUBS.denver], 1480, 158);
+    add(`${yr}-02-15`, 10, 0, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.denverToRedRocks, 26.4, 28);
+    add(`${yr}-02-16`, 9, 30, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.denverToBoulder, 46.8, 39);
+    add(`${yr}-02-17`, 17, 10, "flight", "FLYING", [HUBS.denver, HUBS.chicago], 1480, 145);
+
+    // Trip 2: San Francisco
+    add(`${yr}-06-12`, 7, 10, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoLoopToOhare, 28.1, 36);
+    add(`${yr}-06-12`, 10, 0, "flight", "FLYING", [HUBS.chicago, HUBS.sf], 2980, 268);
+    add(`${yr}-06-13`, 10, 30, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.sfGoldenGateSausalito, 15.2, 26);
+    add(`${yr}-06-14`, 11, 0, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.sfToHalfMoonBay, 49.5, 54);
+    add(`${yr}-06-16`, 14, 20, "flight", "FLYING", [HUBS.sf, HUBS.chicago], 2980, 245);
+
+    // Trip 3 (2026): Seattle + Bainbridge Ferry
+    if (is2026) {
+      add(`${yr}-08-07`, 7, 0, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.chicagoLoopToOhare, 28.1, 34);
+      add(`${yr}-08-07`, 9, 45, "flight", "FLYING", [HUBS.chicago, HUBS.seattle], 2790, 255);
+      add(`${yr}-08-08`, 10, 15, "water", "IN_FERRY", CORRIDORS.seattleBainbridgeFerry, 14.2, 35);
+      add(`${yr}-08-08`, 16, 0, "water", "IN_FERRY", rev(CORRIDORS.seattleBainbridgeFerry), 14.2, 35);
+      add(`${yr}-08-09`, 12, 0, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.seattleToBellevue, 17.5, 24);
+      add(`${yr}-08-11`, 13, 30, "flight", "FLYING", [HUBS.seattle, HUBS.chicago], 2790, 232);
+
+      // Trip 4 (2026): Austin
+      add(`${yr}-11-06`, 8, 20, "flight", "FLYING", [HUBS.chicago, HUBS.austin], 1575, 162);
+      add(`${yr}-11-07`, 10, 0, "drive", "IN_PASSENGER_VEHICLE", CORRIDORS.austinToHillCountry, 54.0, 52);
+      add(`${yr}-11-09`, 16, 0, "flight", "FLYING", [HUBS.austin, HUBS.chicago], 1575, 155);
     }
-  }
+  };
+
+  addYear(2025);
+  addYear(2026);
 
   activities.sort((a, b) => a[1] - b[1]);
   activities.forEach((a, i) => (a[0] = i));
 
+  const places = Object.values(HUBS).map(([lat, lng]) => ({
+    lat, lng, sem: "UNKNOWN", c: 12, hrs: 40, first: "2025-01-03", last: "2026-12-24", years: [2025, 2026],
+  }));
+
   return {
     meta: {
-      source: "Demo Data (Synthetic 2026)",
+      source: "Demo Data (Curated 2025–2026 Corridors)",
       minDate: activities[0][3],
       maxDate: activities[activities.length - 1][3],
-      years: [2026],
+      years: [2025, 2026],
       activityCount: activities.length,
       visitCount: visits.length,
       placeCount: places.length,
-      homes: { "2026": [cities.chicago.lat, cities.chicago.lng] },
-      primaryHome: [cities.chicago.lat, cities.chicago.lng],
-      hubs: Object.values(cities).map((c) => ({ lat: c.lat, lng: c.lng, c: 20, hrs: 50 })),
+      homes: { "2025": HUBS.chicago, "2026": HUBS.chicago },
+      primaryHome: HUBS.chicago,
+      hubs: Object.values(HUBS).map(([lat, lng]) => ({ lat, lng, c: 20, hrs: 50 })),
     },
     activities,
     visits,

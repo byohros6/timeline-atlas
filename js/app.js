@@ -21,7 +21,9 @@
     activeModes: new Set(MODE_ORDER),
     showVisits: true,
     showFlights: true,
+    showHeatmap: false,
     showGlow: false, // OFF by default for crisp 60fps performance
+    customLabels: loadCustomLabels(),
     lineOpacity: 0.82,
     lineWidth: 2.5,
     selectedTripId: null,
@@ -45,6 +47,9 @@
 
   // ==================== INIT ====================
   function init() {
+    if (window.innerWidth <= 768) {
+      $("sideRail")?.classList.add("collapsed");
+    }
     initMap();
     bindUI();
     bindDragAndDrop();
@@ -105,6 +110,33 @@
     }
     if (!map.getSource("highlight-pins")) {
       map.addSource("highlight-pins", { type: "geojson", data: emptyFC() });
+    }
+    if (!map.getSource("route-heat")) {
+      map.addSource("route-heat", { type: "geojson", data: emptyFC() });
+    }
+
+    // Route density heatmap layer (off by default; shows hottest travel corridors)
+    if (!map.getLayer("routes-heatmap")) {
+      map.addLayer({
+        id: "routes-heatmap",
+        type: "heatmap",
+        source: "route-heat",
+        layout: { visibility: state.showHeatmap ? "visible" : "none" },
+        paint: {
+          "heatmap-weight": 1,
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 3, 0.7, 10, 1.4, 14, 2.2],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 3, 12, 10, 20, 14, 28],
+          "heatmap-opacity": 0.78,
+          "heatmap-color": [
+            "interpolate", ["linear"], ["heatmap-density"],
+            0, "rgba(13, 20, 31, 0)",
+            0.2, "rgba(56, 189, 248, 0.45)",
+            0.5, "rgba(167, 139, 250, 0.7)",
+            0.78, "rgba(255, 107, 74, 0.88)",
+            1, "rgba(250, 204, 21, 1)",
+          ],
+        },
+      });
     }
 
     // Optional soft glow layer (no expensive line-blur filter — wider low-opacity under-stroke)
@@ -297,18 +329,46 @@
   async function handleJsonFile(file) {
     if (!file) return;
     showLoading(`Reading ${file.name} locally…`);
-    // Yield to browser paint before heavy JSON parse
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 25));
     try {
       const text = await file.text();
-      showLoading(`Parsing ${file.name}…`);
-      await new Promise((r) => setTimeout(r, 20));
-      const raw = JSON.parse(text);
-      const parsed = raw.semanticSegments ? parseRawTimelineJson(raw, file.name) : raw;
-      onDataLoaded(parsed);
+      if (typeof Worker !== "undefined") {
+        await new Promise((resolve, reject) => {
+          let worker;
+          try {
+            worker = new Worker("js/parser-worker.js");
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          worker.onmessage = (ev) => {
+            const msg = ev.data;
+            if (msg.type === "progress") {
+              showLoading(msg.message);
+            } else if (msg.type === "done") {
+              worker.terminate();
+              onDataLoaded(msg.data);
+              resolve();
+            } else if (msg.type === "error") {
+              worker.terminate();
+              reject(new Error(msg.message));
+            }
+          };
+          worker.onerror = (err) => {
+            worker.terminate();
+            reject(err);
+          };
+          worker.postMessage({ text, fileName: file.name });
+        });
+      } else {
+        showLoading(`Parsing ${file.name}…`);
+        await new Promise((r) => setTimeout(r, 20));
+        const raw = JSON.parse(text);
+        onDataLoaded(raw.semanticSegments ? parseRawTimelineJson(raw, file.name) : raw);
+      }
     } catch (err) {
-      showLoading(`Could not parse ${file.name}: ${err.message}`);
-      setTimeout(hideLoading, 3000);
+      showLoading(`Could not parse ${file.name}: ${err?.message || "Invalid JSON"}`);
+      setTimeout(hideLoading, 3200);
     }
   }
 
@@ -491,6 +551,22 @@
     map.getSource("routes").setData({ type: "FeatureCollection", features: routeFeatures });
     map.getSource("flights").setData({ type: "FeatureCollection", features: flightFeatures });
 
+    // Only build route-heat point cloud when heatmap layer is visible
+    if (state.showHeatmap && map.getSource("route-heat")) {
+      const heatFeatures = [];
+      for (let i = 0; i < cutoffCount; i++) {
+        const a = acts[i];
+        if (a[7] === "flight") continue;
+        const coords = state.geomCache[a[0]];
+        if (!coords) continue;
+        const step = Math.max(1, Math.floor(coords.length / 8));
+        for (let j = 0; j < coords.length; j += step) {
+          heatFeatures.push({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: coords[j] } });
+        }
+      }
+      map.getSource("route-heat").setData({ type: "FeatureCollection", features: heatFeatures });
+    }
+
     // Visits — fast integer-packed deduplication
     const maxVisitTs = cutoffCount < total && cutoffCount > 0 ? acts[cutoffCount - 1][2] : Infinity;
     const seen = new Set();
@@ -540,6 +616,9 @@
     if (map.getLayer("visits-circle")) {
       map.setLayoutProperty("visits-circle", "visibility", state.showVisits ? "visible" : "none");
     }
+    if (map.getLayer("routes-heatmap")) {
+      map.setLayoutProperty("routes-heatmap", "visibility", state.showHeatmap ? "visible" : "none");
+    }
   }
 
   function fitMapToActivities(acts) {
@@ -562,9 +641,10 @@
     const pHigh = Math.min(lats.length - 1, Math.floor(lats.length * (target.length >= 10 ? 0.95 : 1)));
 
     const bounds = new maplibregl.LngLatBounds([lngs[pLow], lats[pLow]], [lngs[pHigh], lats[pHigh]]);
-    const padLeft = window.innerWidth > 900 && !$("sideRail").classList.contains("collapsed") ? 320 : 48;
+    const padLeft = window.innerWidth > 900 && !$("sideRail").classList.contains("collapsed") ? 320 : 28;
+    const padRight = window.innerWidth > 900 ? 64 : 28;
     map.fitBounds(bounds, {
-      padding: { top: 64, left: padLeft, right: 64, bottom: 112 },
+      padding: { top: 64, left: padLeft, right: padRight, bottom: 112 },
       maxZoom: 13,
       duration: 600,
     });
@@ -762,8 +842,14 @@
         </div>
       </div>
       <div class="insp-coords">
-        <span id="inspFrom">From: ${fromCached || labelHub(lat1, lng1)} (${lat1.toFixed(4)}, ${lng1.toFixed(4)})</span>
-        <span id="inspTo">To: ${toCached || labelHub(lat2, lng2)} (${lat2.toFixed(4)}, ${lng2.toFixed(4)})</span>
+        <div class="coord-row">
+          <span id="inspFrom">From: ${getPlaceDisplay(lat1, lng1, fromCached)}</span>
+          <button class="mini-rename-btn" data-rename="${lat1.toFixed(3)},${lng1.toFixed(3)}">Rename</button>
+        </div>
+        <div class="coord-row">
+          <span id="inspTo">To: ${getPlaceDisplay(lat2, lng2, toCached)}</span>
+          <button class="mini-rename-btn" data-rename="${lat2.toFixed(3)},${lng2.toFixed(3)}">Rename</button>
+        </div>
       </div>
       <div class="insp-actions">
         <button id="lookupPlaceBtn" class="lookup-btn">Look up place names</button>
@@ -772,13 +858,28 @@
     `;
     $("tripInspector").classList.remove("hidden");
 
+    $("tripInspector").querySelectorAll("[data-rename]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.rename;
+        const current = state.customLabels[key] || "";
+        const name = window.prompt("Save a custom local name for this place (leave blank to clear):", current);
+        if (name === null) return;
+        const trimmed = name.trim();
+        if (trimmed) state.customLabels[key] = trimmed;
+        else delete state.customLabels[key];
+        saveCustomLabels(state.customLabels);
+        selectTrip(tripId, false);
+        buildHubChips();
+      });
+    });
+
     $("lookupPlaceBtn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.textContent = "Looking up…";
       btn.disabled = true;
       const [n1, n2] = await Promise.all([reverseGeocode(lat1, lng1), reverseGeocode(lat2, lng2)]);
-      if ($("inspFrom")) $("inspFrom").textContent = `From: ${n1 || labelHub(lat1, lng1)}`;
-      if ($("inspTo")) $("inspTo").textContent = `To: ${n2 || labelHub(lat2, lng2)}`;
+      if ($("inspFrom")) $("inspFrom").textContent = `From: ${getPlaceDisplay(lat1, lng1, n1)}`;
+      if ($("inspTo")) $("inspTo").textContent = `To: ${getPlaceDisplay(lat2, lng2, n2)}`;
       btn.textContent = "Places loaded";
     });
 
@@ -985,9 +1086,10 @@
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              Download share card (PNG)
+              Share card (PNG)
             </button>
-            <span class="privacy-badge">100% local · no data leaves your browser</span>
+            <button id="storyCardBtn" class="share-card-btn secondary">Story (9:16)</button>
+            <span class="privacy-badge">100% local · zero tracking</span>
           </div>
         </div>
         <div class="wrapped-hero-kpis">
@@ -1009,6 +1111,8 @@
           </div>
         </div>
       </div>
+
+      ${renderYoYHtml(totalKm, acts.length, daysSet.size, totalMin)}
 
       <div class="wrapped-grid-2">
         <div class="w-card">
@@ -1181,8 +1285,81 @@
       btn.addEventListener("click", () => jumpToDay(btn.dataset.day));
     });
     $("shareCardBtn")?.addEventListener("click", () => {
-      downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount: acts.length, activeDays: daysSet.size, byMode, acts });
+      downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount: acts.length, activeDays: daysSet.size, byMode, acts }, "landscape");
     });
+    $("storyCardBtn")?.addEventListener("click", () => {
+      downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount: acts.length, activeDays: daysSet.size, byMode, acts }, "story");
+    });
+  }
+
+  function renderYoYHtml(curKm, curTrips, curDays, curMin) {
+    if (!/^\d{4}$/.test(state.preset)) return "";
+    const curYr = parseInt(state.preset, 10);
+    const prevYr = String(curYr - 1);
+    const prevActs = state.data.activities.filter((a) => a[3].startsWith(prevYr));
+    if (!prevActs.length) return "";
+
+    let pKm = 0, pMin = 0;
+    const pDays = new Set();
+    for (let i = 0; i < prevActs.length; i++) {
+      pKm += prevActs[i][9];
+      pMin += prevActs[i][10];
+      pDays.add(prevActs[i][3]);
+    }
+    const fmtDelta = (cur, prev) => {
+      if (!prev) return `<span class="yoy-delta flat">—</span>`;
+      const pct = ((cur - prev) / prev) * 100;
+      const cls = pct > 1 ? "up" : pct < -1 ? "down" : "flat";
+      const sign = pct > 0 ? "+" : "";
+      return `<span class="yoy-delta ${cls}">${sign}${pct.toFixed(0)}% vs ${prevYr}</span>`;
+    };
+
+    return `
+      <div class="w-card">
+        <h3>${curYr} vs ${prevYr} comparison</h3>
+        <div class="yoy-grid">
+          <div class="yoy-stat">
+            <span class="yoy-label">Total distance</span>
+            <span class="yoy-val">${formatDist(curKm, state.unit)} ${state.unit}</span>
+            ${fmtDelta(curKm, pKm)}
+          </div>
+          <div class="yoy-stat">
+            <span class="yoy-label">Trips</span>
+            <span class="yoy-val">${curTrips.toLocaleString()}</span>
+            ${fmtDelta(curTrips, prevActs.length)}
+          </div>
+          <div class="yoy-stat">
+            <span class="yoy-label">Active days</span>
+            <span class="yoy-val">${curDays.toLocaleString()}</span>
+            ${fmtDelta(curDays, pDays.size)}
+          </div>
+          <div class="yoy-stat">
+            <span class="yoy-label">Hours in motion</span>
+            <span class="yoy-val">${Math.round(curMin / 60).toLocaleString()}h</span>
+            ${fmtDelta(curMin, pMin)}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function loadCustomLabels() {
+    try {
+      return JSON.parse(localStorage.getItem("timelineAtlas.customLabels") || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  function saveCustomLabels(obj) {
+    try {
+      localStorage.setItem("timelineAtlas.customLabels", JSON.stringify(obj));
+    } catch {}
+  }
+
+  function getPlaceDisplay(lat, lng, fallbackGeo) {
+    const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+    if (state.customLabels[key]) return `${state.customLabels[key]} (${lat.toFixed(3)}, ${lng.toFixed(3)})`;
+    return `${fallbackGeo || labelHub(lat, lng)} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
   }
 
   function jumpToDay(dateStr) {
@@ -1199,15 +1376,16 @@
     }));
   }
 
-  // Generate crisp 1200×675 downloadable PNG Wrapped poster with real route silhouette
-  function downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount, activeDays, byMode, acts }) {
-    const W = 1200, H = 675;
+  // Generate crisp downloadable PNG Wrapped poster (Landscape 1200×675 or Story 1080×1920)
+  function downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount, activeDays, byMode, acts }, format = "landscape") {
+    const isStory = format === "story";
+    const W = isStory ? 1080 : 1200;
+    const H = isStory ? 1920 : 675;
     const canvas = document.createElement("canvas");
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext("2d");
 
-    // Background gradient
     const bg = ctx.createLinearGradient(0, 0, W, H);
     bg.addColorStop(0, "#0A111C");
     bg.addColorStop(0.55, "#101B2C");
@@ -1215,14 +1393,15 @@
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle radial accent glows
-    const g1 = ctx.createRadialGradient(930, 320, 20, 930, 320, 340);
-    g1.addColorStop(0, "rgba(56, 189, 248, 0.2)");
+    const glowX = isStory ? W / 2 : 930;
+    const glowY = isStory ? 1080 : 320;
+    const g1 = ctx.createRadialGradient(glowX, glowY, 20, glowX, glowY, 420);
+    g1.addColorStop(0, "rgba(56, 189, 248, 0.22)");
     g1.addColorStop(1, "rgba(56, 189, 248, 0)");
     ctx.fillStyle = g1;
     ctx.fillRect(0, 0, W, H);
 
-    // Draw mini route silhouette on the right half
+    // Draw mini route silhouette
     const ground = acts.filter((a) => a[7] !== "flight");
     const target = ground.length >= 3 ? ground : acts;
     const lats = [], lngs = [];
@@ -1231,6 +1410,10 @@
       if (!f || f.length < 2) continue;
       lats.push(f[0]); lngs.push(f[1]);
     }
+    const boxX = isStory ? 84 : 635;
+    const boxY = isStory ? 720 : 75;
+    const boxW = isStory ? W - 168 : 500;
+    const boxH = isStory ? 660 : 520;
     if (lats.length) {
       lats.sort((a, b) => a - b);
       lngs.sort((a, b) => a - b);
@@ -1240,14 +1423,13 @@
       const maxLng = lngs[Math.min(lngs.length - 1, Math.floor(lngs.length * 0.97))];
       const spanLng = Math.max(0.05, maxLng - minLng);
       const spanLat = Math.max(0.05, maxLat - minLat);
-      const boxX = 635, boxY = 75, boxW = 500, boxH = 520;
-      const scale = Math.min(boxW / spanLng, boxH / spanLat) * 0.9;
+      const scale = Math.min(boxW / spanLng, boxH / spanLat) * 0.88;
       const offX = boxX + (boxW - spanLng * scale) / 2;
       const offY = boxY + (boxH - spanLat * scale) / 2;
 
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(boxX, boxY, boxW, boxH, 24);
+      ctx.roundRect(boxX, boxY, boxW, boxH, 28);
       ctx.fillStyle = "rgba(15, 23, 36, 0.72)";
       ctx.fill();
       ctx.strokeStyle = "rgba(148, 175, 210, 0.2)";
@@ -1260,10 +1442,10 @@
         const coords = state.geomCache[a[0]];
         if (!coords || coords.length < 2) continue;
         ctx.beginPath();
-        ctx.strokeStyle = a[7] === "flight" ? "rgba(56, 189, 248, 0.45)" : tripColor(a[0], state.colorSeed, "dark");
-        ctx.lineWidth = a[7] === "flight" ? 1.4 : 2.1;
-        ctx.globalAlpha = a[7] === "flight" ? 0.55 : 0.75;
-        if (a[7] === "flight") ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = a[7] === "flight" ? "rgba(56, 189, 248, 0.5)" : tripColor(a[0], state.colorSeed, "dark");
+        ctx.lineWidth = a[7] === "flight" ? 1.8 : 2.6;
+        ctx.globalAlpha = a[7] === "flight" ? 0.6 : 0.82;
+        if (a[7] === "flight") ctx.setLineDash([6, 6]);
         else ctx.setLineDash([]);
         for (let j = 0; j < coords.length; j++) {
           const x = offX + (coords[j][0] - minLng) * scale;
@@ -1276,20 +1458,19 @@
       ctx.restore();
     }
 
-    // Typography on left
+    const padX = isStory ? 84 : 64;
     ctx.fillStyle = "#38BDF8";
-    ctx.font = "600 18px Inter, system-ui, sans-serif";
-    ctx.fillText("TIMELINE ATLAS", 64, 96);
+    ctx.font = `600 ${isStory ? 24 : 18}px Inter, system-ui, sans-serif`;
+    ctx.fillText("TIMELINE ATLAS", padX, isStory ? 160 : 96);
 
     ctx.fillStyle = "#EEF3F9";
-    ctx.font = "700 46px 'Space Grotesk', system-ui, sans-serif";
-    ctx.fillText(periodTitle, 64, 152);
+    ctx.font = `700 ${isStory ? 72 : 46}px 'Space Grotesk', system-ui, sans-serif`;
+    ctx.fillText(periodTitle, padX, isStory ? 246 : 152);
 
     ctx.fillStyle = "#92A6C0";
-    ctx.font = "400 20px Inter, system-ui, sans-serif";
-    ctx.fillText(`${(totalKm / 40075).toFixed(2)}× around the Earth`, 64, 188);
+    ctx.font = `400 ${isStory ? 30 : 20}px Inter, system-ui, sans-serif`;
+    ctx.fillText(`${(totalKm / 40075).toFixed(2)}× around the Earth`, padX, isStory ? 302 : 188);
 
-    // Big KPI grid
     const kpis = [
       [`${formatDist(totalKm, state.unit)} ${state.unit}`, "Total distance"],
       [tripCount.toLocaleString(), "Trips recorded"],
@@ -1298,46 +1479,47 @@
     ];
     kpis.forEach(([val, lbl], idx) => {
       const col = idx % 2, row = Math.floor(idx / 2);
-      const x = 64 + col * 265, y = 248 + row * 98;
+      const x = padX + col * (isStory ? 470 : 265);
+      const y = (isStory ? 420 : 248) + row * (isStory ? 145 : 98);
       ctx.fillStyle = "#EEF3F9";
-      ctx.font = "700 36px 'Space Grotesk', system-ui, sans-serif";
+      ctx.font = `700 ${isStory ? 58 : 36}px 'Space Grotesk', system-ui, sans-serif`;
       ctx.fillText(val, x, y);
       ctx.fillStyle = "#92A6C0";
-      ctx.font = "400 15px Inter, system-ui, sans-serif";
-      ctx.fillText(lbl, x, y + 24);
+      ctx.font = `400 ${isStory ? 24 : 15}px Inter, system-ui, sans-serif`;
+      ctx.fillText(lbl, x, y + (isStory ? 34 : 24));
     });
 
-    // Top 4 modes bars
     const topModes = MODE_ORDER.filter((m) => byMode[m].c > 0)
       .sort((a, b) => byMode[b].km - byMode[a].km)
       .slice(0, 4);
     const maxM = Math.max(...topModes.map((m) => byMode[m].km), 1);
-    let my = 456;
+    let my = isStory ? 1470 : 456;
+    const barW = isStory ? W - 168 : 496;
     topModes.forEach((m) => {
       ctx.fillStyle = "#EEF3F9";
-      ctx.font = "500 16px Inter, system-ui, sans-serif";
-      ctx.fillText(MODE_META[m].label, 64, my);
+      ctx.font = `500 ${isStory ? 28 : 16}px Inter, system-ui, sans-serif`;
+      ctx.fillText(MODE_META[m].label, padX, my);
       ctx.textAlign = "right";
       ctx.fillStyle = "#92A6C0";
-      ctx.fillText(`${formatDist(byMode[m].km, state.unit)} ${state.unit}`, 560, my);
+      ctx.fillText(`${formatDist(byMode[m].km, state.unit)} ${state.unit}`, padX + barW, my);
       ctx.textAlign = "left";
       ctx.fillStyle = "rgba(148,175,210,0.16)";
       ctx.beginPath();
-      ctx.roundRect(64, my + 8, 496, 8, 4);
+      ctx.roundRect(padX, my + (isStory ? 14 : 8), barW, isStory ? 14 : 8, 7);
       ctx.fill();
       ctx.fillStyle = MODE_META[m].color;
       ctx.beginPath();
-      ctx.roundRect(64, my + 8, Math.max(8, (byMode[m].km / maxM) * 496), 8, 4);
+      ctx.roundRect(padX, my + (isStory ? 14 : 8), Math.max(10, (byMode[m].km / maxM) * barW), isStory ? 14 : 8, 7);
       ctx.fill();
-      my += 42;
+      my += isStory ? 82 : 42;
     });
 
     ctx.fillStyle = "#647996";
-    ctx.font = "400 13px Inter, system-ui, sans-serif";
-    ctx.fillText(`Ground ${formatDist(groundKm, state.unit)} ${state.unit} · Air ${formatDist(flightKm, state.unit)} ${state.unit} · Generated locally`, 64, 636);
+    ctx.font = `400 ${isStory ? 22 : 13}px Inter, system-ui, sans-serif`;
+    ctx.fillText(`Ground ${formatDist(groundKm, state.unit)} ${state.unit} · Air ${formatDist(flightKm, state.unit)} ${state.unit} · 100% local`, padX, H - (isStory ? 72 : 39));
 
     const link = document.createElement("a");
-    link.download = `timeline-wrapped-${state.preset}-${state.unit}.png`;
+    link.download = `timeline-wrapped-${state.preset}-${format}-${state.unit}.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
   }
@@ -1585,6 +1767,11 @@
 
     $("toggleVisits").addEventListener("change", (e) => { state.showVisits = e.target.checked; updatePaintStyles(); });
     $("toggleFlights").addEventListener("change", (e) => { state.showFlights = e.target.checked; updatePaintStyles(); });
+    $("toggleHeatmap").addEventListener("change", (e) => {
+      state.showHeatmap = e.target.checked;
+      updatePaintStyles();
+      if (state.showHeatmap) renderMapData();
+    });
     $("toggleGlow").addEventListener("change", (e) => { state.showGlow = e.target.checked; updatePaintStyles(); });
     $("lineOpacity").addEventListener("input", (e) => { state.lineOpacity = parseFloat(e.target.value); updatePaintStyles(); });
     $("lineWidth").addEventListener("input", (e) => { state.lineWidth = parseFloat(e.target.value); updatePaintStyles(); });
