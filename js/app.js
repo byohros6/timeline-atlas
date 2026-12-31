@@ -1114,6 +1114,8 @@
 
       ${renderYoYHtml(totalKm, acts.length, daysSet.size, totalMin)}
 
+      ${renderExtraWrappedHtml(acts, daysSet, monthlyKm, byHour, byMode, home)}
+
       <div class="wrapped-grid-2">
         <div class="w-card">
           <h3>Distance by travel mode</h3>
@@ -1284,12 +1286,238 @@
     el.querySelectorAll("[data-day]").forEach((btn) => {
       btn.addEventListener("click", () => jumpToDay(btn.dataset.day));
     });
+    el.querySelectorAll("[data-fly]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [lat, lng] = btn.dataset.fly.split(",").map(Number);
+        switchView("map");
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          map.resize();
+          map.flyTo({ center: [lng, lat], zoom: 14.5, duration: 750 });
+        }));
+      });
+    });
     $("shareCardBtn")?.addEventListener("click", () => {
       downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount: acts.length, activeDays: daysSet.size, byMode, acts }, "landscape");
     });
     $("storyCardBtn")?.addEventListener("click", () => {
       downloadShareCard({ periodTitle, totalKm, groundKm, flightKm, totalMin, tripCount: acts.length, activeDays: daysSet.size, byMode, acts }, "story");
     });
+  }
+
+  function renderExtraWrappedHtml(acts, daysSet, monthlyKm, byHour, byMode, home) {
+    // 1. Longest active streak
+    const sortedDays = Array.from(daysSet).sort();
+    let bestLen = 0, bestStart = "", bestEnd = "";
+    let curLen = 0, curStart = "", prevMs = null;
+    for (let i = 0; i < sortedDays.length; i++) {
+      const d = sortedDays[i];
+      const ms = Date.parse(d + "T00:00:00Z");
+      if (prevMs !== null && Math.round((ms - prevMs) / 86400000) === 1) {
+        curLen++;
+      } else {
+        curLen = 1;
+        curStart = d;
+      }
+      if (curLen > bestLen) {
+        bestLen = curLen;
+        bestStart = curStart;
+        bestEnd = d;
+      }
+      prevMs = ms;
+    }
+
+    // 2. Traveler rhythm personality
+    const totalTrips = acts.length || 1;
+    let earlyCount = 0, nightCount = 0, peakHour = 0;
+    for (let h = 0; h < 24; h++) {
+      if (h < 8) earlyCount += byHour[h];
+      if (h >= 20) nightCount += byHour[h];
+      if (byHour[h] > byHour[peakHour]) peakHour = h;
+    }
+    const earlyPct = Math.round((earlyCount / totalTrips) * 100);
+    const nightPct = Math.round((nightCount / totalTrips) * 100);
+    let persona = "Midday mover";
+    if (earlyPct >= 22 && earlyPct > nightPct) persona = "Early bird";
+    else if (nightPct >= 20 && nightPct > earlyPct) persona = "Night owl";
+    else if (earlyPct >= 14 && nightPct >= 14) persona = "All-day explorer";
+    const fmtHr = (h) => (h === 0 ? "12 AM" : h < 12 ? `${h} AM` : h === 12 ? "12 PM" : `${h - 12} PM`);
+
+    // 3. New vs returning places (from filtered visits + places.first)
+    const visits = state.filteredVisits || [];
+    const places = state.data.places || [];
+    const periodPlaceCounts = new Map();
+    const regionDays = new Map();
+    const daysAwaySet = new Set();
+
+    for (let i = 0; i < visits.length; i++) {
+      const v = visits[i];
+      const dateStr = v[1], lat = v[2], lng = v[3], semCode = v[4], durMin = v[5], pid = v[6];
+
+      const reg = labelHub(lat, lng);
+      if (!regionDays.has(reg)) regionDays.set(reg, new Set());
+      regionDays.get(reg).add(dateStr);
+
+      if (home && haversineKm(home[0], home[1], lat, lng) > 45) {
+        daysAwaySet.add(dateStr);
+      }
+
+      if (pid !== undefined && places[pid]) {
+        let entry = periodPlaceCounts.get(pid);
+        if (!entry) {
+          entry = { pid, c: 0, hrs: 0, lat, lng, semCode };
+          periodPlaceCounts.set(pid, entry);
+        }
+        entry.c += 1;
+        entry.hrs += (durMin || 0) / 60;
+      }
+    }
+
+    let newPlaces = 0, returningPlaces = 0;
+    periodPlaceCounts.forEach((entry, pid) => {
+      const p = places[pid];
+      if (p && p.first >= state.dateFrom && p.first <= state.dateTo) newPlaces++;
+      else returningPlaces++;
+    });
+
+    // Top 5 non-home/non-work places
+    const topPlaces = Array.from(periodPlaceCounts.values())
+      .filter((e) => {
+        const sem = places[e.pid]?.sem || "UNKNOWN";
+        return sem !== "HOME" && sem !== "INFERRED_HOME" && sem !== "INFERRED_WORK";
+      })
+      .sort((a, b) => b.c - a.c)
+      .slice(0, 5);
+
+    // Top regions by active days
+    const topRegions = Array.from(regionDays.entries())
+      .map(([name, set]) => ({ name, days: set.size }))
+      .sort((a, b) => b.days - a.days)
+      .slice(0, 6);
+    const maxRegDays = Math.max(...topRegions.map((r) => r.days), 1);
+
+    // 4. Average drive & rough CO2 snapshot
+    const driveKm = byMode.drive?.km || 0;
+    const driveCount = byMode.drive?.c || 0;
+    const avgDrive = driveCount ? driveKm / driveCount : 0;
+    const flightKm = byMode.flight?.km || 0;
+    const ecoKm = (byMode.cycling?.km || 0) + (byMode.walking?.km || 0);
+    // Rough EPA-style factors: ~0.19 kg/km car, ~0.15 kg/km flight (tons CO2)
+    const co2Tons = (driveKm * 0.19 + flightKm * 0.15) / 1000;
+
+    // 5. Most repeated route (rounded 0.01 deg ~1km buckets)
+    const routePairs = new Map();
+    for (let i = 0; i < acts.length; i++) {
+      const a = acts[i];
+      if (a[7] === "flight") continue;
+      const f = a[11];
+      if (!f || f.length < 4) continue;
+      const lat1 = f[0], lng1 = f[1], lat2 = f[f.length - 2], lng2 = f[f.length - 1];
+      if (haversineKm(lat1, lng1, lat2, lng2) < 0.8) continue;
+      const key = `${lat1.toFixed(2)},${lng1.toFixed(2)}>${lat2.toFixed(2)},${lng2.toFixed(2)}`;
+      let rp = routePairs.get(key);
+      if (!rp) {
+        rp = { c: 0, act: a, lat1, lng1, lat2, lng2, km: a[9] };
+        routePairs.set(key, rp);
+      }
+      rp.c += 1;
+    }
+    const topRoute = Array.from(routePairs.values()).sort((a, b) => b.c - a.c)[0];
+
+    // Most active vs quietest month (among non-zero months)
+    const nonZeroMonths = monthlyKm.map((km, i) => ({ m: MONTH_NAMES[i], km })).filter((x) => x.km > 0);
+    const bestMonth = nonZeroMonths.sort((a, b) => b.km - a.km)[0];
+    const quietMonth = nonZeroMonths[nonZeroMonths.length - 1];
+
+    const placesHtml = topPlaces.length
+      ? `
+        <div class="w-card">
+          <h3>Top favorite places (excluding home &amp; work)</h3>
+          <div class="places-list">
+            ${topPlaces.map((p, idx) => {
+              const key = `${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+              const label = state.customLabels[key] || labelHub(p.lat, p.lng);
+              return `
+                <div class="place-item">
+                  <div class="place-left">
+                    <span class="place-rank">${idx + 1}</span>
+                    <div class="place-info">
+                      <span class="place-name">${label}</span>
+                      <span class="place-meta">${p.c} visits · ${Math.round(p.hrs)}h spent · ${p.lat.toFixed(3)}, ${p.lng.toFixed(3)}</span>
+                    </div>
+                  </div>
+                  <button class="jump-btn" data-fly="${p.lat},${p.lng}">Map</button>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>`
+      : "";
+
+    const regionsHtml = topRegions.length
+      ? `
+        <div class="w-card">
+          <h3>Days spent by region</h3>
+          <div class="mode-bars">
+            ${topRegions.map((r, i) => {
+              const pct = Math.max(4, (r.days / maxRegDays) * 100);
+              const color = MONTH_COLORS[(i * 2) % MONTH_COLORS.length];
+              return `
+                <div class="mode-bar-row">
+                  <div class="mode-bar-meta">
+                    <span>${r.name}</span>
+                    <strong>${r.days} ${r.days === 1 ? "day" : "days"}</strong>
+                  </div>
+                  <div class="mode-bar-track">
+                    <div class="mode-bar-fill" style="width:${pct}%;background:${color}"></div>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>`
+      : "";
+
+    return `
+      <div class="insights-grid-4">
+        <div class="insight-card">
+          <span class="insight-kicker">Longest active streak</span>
+          <span class="insight-val" style="color:#38BDF8">${bestLen} ${bestLen === 1 ? "day" : "days"}</span>
+          <span class="insight-sub">${bestStart ? `${formatNiceDate(bestStart)} – ${formatNiceDate(bestEnd)}` : "—"}</span>
+        </div>
+        <div class="insight-card">
+          <span class="insight-kicker">Traveler rhythm</span>
+          <span class="insight-val" style="color:#A78BFA">${persona}</span>
+          <span class="insight-sub">Peak hour ${fmtHr(peakHour)} · ${earlyPct}% before 8 AM, ${nightPct}% after 8 PM</span>
+        </div>
+        <div class="insight-card">
+          <span class="insight-kicker">Places discovered</span>
+          <span class="insight-val" style="color:#10B981">${newPlaces.toLocaleString()} new</span>
+          <span class="insight-sub">${returningPlaces.toLocaleString()} returning favorites · ${daysAwaySet.size} days away from home</span>
+        </div>
+        <div class="insight-card">
+          <span class="insight-kicker">Avg drive &amp; footprint</span>
+          <span class="insight-val" style="color:#F59E0B">${formatDist(avgDrive, state.unit, 1)} ${state.unit}</span>
+          <span class="insight-sub">~${co2Tons.toFixed(1)}t CO₂ est. · ${formatDist(ecoKm, state.unit)} ${state.unit} walked/biked</span>
+        </div>
+      </div>
+
+      ${(bestMonth || topRoute) ? `
+      <div class="wrapped-grid-2">
+        ${bestMonth ? `
+        <div class="record-card">
+          <span class="record-title">Biggest vs quietest month</span>
+          <span class="record-value" style="color:#38BDF8">${bestMonth.m}: ${formatDist(bestMonth.km, state.unit)} ${state.unit}</span>
+          <span class="record-detail">${quietMonth && quietMonth.m !== bestMonth.m ? `Quietest active month: ${quietMonth.m} (${formatDist(quietMonth.km, state.unit)} ${state.unit})` : "Single active month in range"}</span>
+        </div>` : ""}
+        ${topRoute ? `
+        <div class="record-card">
+          <span class="record-title">Most repeated route</span>
+          <span class="record-value" style="color:#FF6B4A">${topRoute.c}× times</span>
+          <span class="record-detail">${labelHub(topRoute.lat1, topRoute.lng1)} → ${labelHub(topRoute.lat2, topRoute.lng2)} (~${formatDist(topRoute.km, state.unit, 1)} ${state.unit})</span>
+          <button class="jump-btn" data-jump="${topRoute.act[0]}">Show on map</button>
+        </div>` : ""}
+      </div>` : ""}
+
+      ${(placesHtml || regionsHtml) ? `<div class="wrapped-grid-2">${placesHtml}${regionsHtml}</div>` : ""}
+    `;
   }
 
   function renderYoYHtml(curKm, curTrips, curDays, curMin) {
