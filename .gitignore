@@ -1,0 +1,15 @@
+# Personal location exports — NEVER commit private Timeline data!
+data/timeline_data.json
+data/*.json
+!data/sample_timeline.json
+Timeline.json
+*Timeline*.json
+
+# Local caches / OS files
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

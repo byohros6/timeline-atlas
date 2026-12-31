@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Timeline Atlas — Your Year & Trips Wrapped</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="18" r="2.5"></circle>
+            <circle cx="18" cy="6" r="2.5"></circle>
+            <path d="M8 16.5C11 14 10 8 15.5 7"></path>
+          </svg>
+        </div>
+        <span class="brand-name">Timeline Atlas</span>
+      </div>
+
+      <!-- Timeframe controls -->
+      <div class="timeframe-bar">
+        <select id="yearPreset" class="control-select" aria-label="Select year or preset">
+          <option value="2026">2026</option>
+        </select>
+        <div class="date-range-inputs">
+          <input type="date" id="dateFrom" class="control-date" aria-label="Start date" />
+          <span class="range-sep">to</span>
+          <input type="date" id="dateTo" class="control-date" aria-label="End date" />
+        </div>
+      </div>
+
+      <!-- Primary View Switcher -->
+      <nav class="view-tabs" role="tablist" aria-label="Dashboard views">
+        <button class="tab-btn active" data-view="map" role="tab" aria-selected="true">Map</button>
+        <button class="tab-btn" data-view="wrapped" role="tab" aria-selected="false">Wrapped</button>
+        <button class="tab-btn" data-view="log" role="tab" aria-selected="false">Trip Log</button>
+      </nav>
+
+      <!-- Utility actions -->
+      <div class="topbar-actions">
+        <label class="upload-pill" title="Load your own Google Maps Timeline.json (stays 100% in your browser)">
+          <input type="file" id="fileImport" accept=".json,application/json" hidden />
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span>Load JSON</span>
+        </label>
+        <button id="unitToggle" class="icon-pill" title="Toggle kilometers / miles">km</button>
+        <button id="themeToggle" class="icon-btn" title="Switch Dark / Light map theme" aria-label="Switch theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Views -->
+    <main class="main-area">
+      <!-- ==================== MAP VIEW ==================== -->
+      <section id="view-map" class="view-panel active">
+        <div id="mapCanvas" class="map-canvas"></div>
+
+        <!-- Loading overlay -->
+        <div id="loadingOverlay" class="loading-overlay">
+          <div class="loading-card">
+            <div class="spinner"></div>
+            <p id="loadingText">Loading your Timeline Atlas…</p>
+          </div>
+        </div>
+
+        <!-- Left Floating Control Rail -->
+        <aside id="sideRail" class="side-rail">
+          <button id="railToggle" class="rail-collapse-btn" title="Toggle panel" aria-label="Toggle controls panel">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
+          </button>
+
+          <div class="rail-scroll">
+            <!-- Quick totals -->
+            <div class="rail-section hero-stats">
+              <div class="hero-stat-main">
+                <span id="railTotalDist" class="display-num">0</span>
+                <span id="railDistUnit" class="display-unit">km</span>
+              </div>
+              <div class="hero-stat-sub">
+                <span id="railTripCount">0 trips</span>
+                <span class="dot-sep"></span>
+                <span id="railActiveDays">0 active days</span>
+              </div>
+            </div>
+
+            <!-- Color by -->
+            <div class="rail-section">
+              <h3 class="section-title">Color routes by</h3>
+              <div class="segmented-grid" id="colorModeGroup">
+                <button class="seg-btn active" data-color="trip">Each trip</button>
+                <button class="seg-btn" data-color="mode">Mode</button>
+                <button class="seg-btn" data-color="month">Month</button>
+                <button class="seg-btn" data-color="time">Timeline</button>
+                <button class="seg-btn" data-color="year">Year</button>
+              </div>
+              <div id="colorLegend" class="color-legend"></div>
+            </div>
+
+            <!-- Travel modes filter -->
+            <div class="rail-section">
+              <div class="section-head">
+                <h3 class="section-title">Travel modes</h3>
+                <button id="toggleAllModes" class="text-link-btn">All</button>
+              </div>
+              <div id="modeFilterList" class="mode-filter-list"></div>
+            </div>
+
+            <!-- Map layers -->
+            <div class="rail-section">
+              <h3 class="section-title">Layers & style</h3>
+              <label class="toggle-row">
+                <span>Visited places</span>
+                <input type="checkbox" id="toggleVisits" checked />
+              </label>
+              <label class="toggle-row">
+                <span>Highlight flights (arcs)</span>
+                <input type="checkbox" id="toggleFlights" checked />
+              </label>
+              <label class="toggle-row">
+                <span>Soft route glow</span>
+                <input type="checkbox" id="toggleGlow" />
+              </label>
+              <label class="toggle-row">
+                <span>Opacity</span>
+                <input type="range" id="lineOpacity" min="0.25" max="1" step="0.05" value="0.82" class="range-input" />
+              </label>
+              <label class="toggle-row">
+                <span>Route thickness</span>
+                <input type="range" id="lineWidth" min="1" max="5" step="0.5" value="2.5" class="range-input" />
+              </label>
+            </div>
+
+            <!-- Top Hubs / Quick jump -->
+            <div class="rail-section">
+              <h3 class="section-title">Jump to region</h3>
+              <div id="hubChips" class="hub-chips"></div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Map Action buttons -->
+        <div class="map-floating-tools">
+          <button id="fitBoundsBtn" class="map-tool-btn" title="Fit map to visible trips">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <polyline points="9 21 3 21 3 15"></polyline>
+              <line x1="21" y1="3" x2="14" y2="10"></line>
+              <line x1="3" y1="21" x2="10" y2="14"></line>
+            </svg>
+          </button>
+          <button id="shuffleColorsBtn" class="map-tool-btn" title="Shuffle trip colors (Each trip mode)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 3 21 3 21 8"></polyline>
+              <line x1="4" y1="20" x2="21" y2="3"></line>
+              <polyline points="21 16 21 21 16 21"></polyline>
+              <line x1="15" y1="15" x2="21" y2="21"></line>
+              <line x1="4" y1="4" x2="9" y2="9"></line>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Floating Trip Detail Inspector -->
+        <div id="tripInspector" class="trip-inspector hidden" role="dialog" aria-label="Selected trip details">
+          <button id="closeInspector" class="close-x" aria-label="Close trip details">&times;</button>
+          <div id="inspectorContent"></div>
+        </div>
+
+        <!-- Bottom Timeline Scrubber & Replay -->
+        <div class="timeline-dock">
+          <button id="replayBtn" class="replay-btn" title="Replay routes chronologically">
+            <svg class="play-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+            <svg class="pause-icon hidden" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+          </button>
+          <div class="scrubber-wrap">
+            <div class="scrubber-meta">
+              <span id="scrubberLabel">All visible dates</span>
+              <span id="scrubberSpeedWrap" class="speed-select">
+                <button data-speed="1" class="speed-btn">1×</button>
+                <button data-speed="3" class="speed-btn active">3×</button>
+                <button data-speed="8" class="speed-btn">8×</button>
+              </span>
+            </div>
+            <div id="sparklineBar" class="sparkline-bar" title="Click a month bar to filter"></div>
+            <input type="range" id="replaySlider" min="0" max="1000" value="1000" class="replay-slider" aria-label="Replay progress" />
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== WRAPPED VIEW ==================== -->
+      <section id="view-wrapped" class="view-panel">
+        <div class="wrapped-container" id="wrappedContent"></div>
+      </section>
+
+      <!-- ==================== TRIP LOG VIEW ==================== -->
+      <section id="view-log" class="view-panel">
+        <div class="log-container">
+          <div class="log-toolbar">
+            <div class="log-title-group">
+              <h2>Trip log</h2>
+              <span id="logCountBadge" class="count-badge">0</span>
+            </div>
+            <div class="log-controls">
+              <input type="search" id="logSearch" class="control-search" placeholder="Search date, mode, coords…" />
+              <select id="logSort" class="control-select">
+                <option value="date-desc">Newest first</option>
+                <option value="date-asc">Oldest first</option>
+                <option value="dist-desc">Longest distance</option>
+                <option value="dur-desc">Longest duration</option>
+              </select>
+              <button id="exportCsvBtn" class="action-btn">Export CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="log-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Time</th>
+                  <th>Mode</th>
+                  <th class="num">Distance</th>
+                  <th class="num">Duration</th>
+                  <th class="num">Avg speed</th>
+                  <th>Map</th>
+                </tr>
+              </thead>
+              <tbody id="logTableBody"></tbody>
+            </table>
+          </div>
+          <div class="log-pagination" id="logPagination"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Global drag-and-drop overlay for Timeline.json -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="17 8 12 3 7 8"></polyline>
+        <line x1="12" y1="3" x2="12" y2="15"></line>
+      </svg>
+      <h3>Drop your Timeline.json</h3>
+      <p>Parsed 100% locally in your browser — nothing is uploaded to any server.</p>
+    </div>
+  </div>
+
+  <!-- Instant floating tooltip for daily movement heatmap -->
+  <div id="heatmapTooltip" class="heatmap-tooltip hidden" role="tooltip"></div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
