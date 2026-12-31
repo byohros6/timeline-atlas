@@ -246,8 +246,8 @@
       const data = await res.json();
       onDataLoaded(data);
     } catch {
-      // Friendly empty state for GitHub Pages / first-time visitors (no personal data bundled)
-      showLoading("Drop your Google Maps Timeline.json anywhere on this page (or click Load JSON above). Parsed 100% locally in your browser.");
+      // Friendly welcome screen on GitHub Pages when no personal data file is bundled
+      showWelcome();
     }
   }
 
@@ -1509,6 +1509,46 @@
       handleJsonFile(e.target.files?.[0]);
       e.target.value = "";
     });
+    $("welcomeFileImport")?.addEventListener("change", (e) => {
+      handleJsonFile(e.target.files?.[0]);
+      e.target.value = "";
+    });
+    $("modalFileImport")?.addEventListener("change", (e) => {
+      closeHelpModal();
+      handleJsonFile(e.target.files?.[0]);
+      e.target.value = "";
+    });
+
+    // Demo data buttons
+    const loadDemo = () => {
+      closeHelpModal();
+      onDataLoaded(generateDemoTimeline());
+    };
+    $("welcomeDemoBtn")?.addEventListener("click", loadDemo);
+    $("modalDemoBtn")?.addEventListener("click", loadDemo);
+
+    // Export help modal
+    $("helpBtn")?.addEventListener("click", openHelpModal);
+    $("welcomeHelpBtn")?.addEventListener("click", openHelpModal);
+    $("closeHelpModal")?.addEventListener("click", closeHelpModal);
+    $("helpModal")?.addEventListener("click", (e) => {
+      if (e.target.id === "helpModal") closeHelpModal();
+    });
+    document.querySelectorAll(".help-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const os = tab.dataset.os;
+        document.querySelectorAll(".help-tab").forEach((t) => {
+          const active = t.dataset.os === os;
+          t.classList.toggle("active", active);
+          t.setAttribute("aria-selected", String(active));
+        });
+        $("helpStepsIos").classList.toggle("hidden", os !== "ios");
+        $("helpStepsAndroid").classList.toggle("hidden", os !== "android");
+      });
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeHelpModal();
+    });
 
     $("colorModeGroup").querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1577,12 +1617,28 @@
   }
 
   function showLoading(msg) {
+    $("loadingCard")?.classList.remove("hidden");
+    $("welcomeCard")?.classList.add("hidden");
     $("loadingText").textContent = msg;
+    $("loadingOverlay").classList.remove("hidden");
+  }
+
+  function showWelcome() {
+    $("loadingCard")?.classList.add("hidden");
+    $("welcomeCard")?.classList.remove("hidden");
     $("loadingOverlay").classList.remove("hidden");
   }
 
   function hideLoading() {
     $("loadingOverlay").classList.add("hidden");
+  }
+
+  function openHelpModal() {
+    $("helpModal")?.classList.remove("hidden");
+  }
+
+  function closeHelpModal() {
+    $("helpModal")?.classList.add("hidden");
   }
 
   window.addEventListener("DOMContentLoaded", init);
